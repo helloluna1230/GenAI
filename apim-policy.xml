@@ -1,0 +1,39 @@
+<policies>
+    <inbound>
+        <base />
+        <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
+        <set-backend-service backend-id="openai-backend-pool" />
+    </inbound>
+    <backend>
+        <!--
+          Failover behavior:
+          1) First attempt goes to the backend pool (priority-based; Sweden is priority 1).
+          2) If the request fails (no response) or returns a 5xx, retry once to the secondary backend explicitly.
+
+          This avoids changing pool priorities during incidents and enables failover when the primary backend
+          is unhealthy (including when its circuit breaker is open).
+        -->
+        <retry condition="@(context.Response == null || context.Response.StatusCode >= 500)" count="1" interval="0">
+            <choose>
+                <!-- On the retry iteration, context.Response/LastError will reflect the previous failure. -->
+                <when condition="@((context.LastError != null) || (context.Response != null &amp;&amp; context.Response.StatusCode >= 500))">
+                    <set-variable name="didFailover" value="true" />
+                    <set-backend-service backend-id="openai-eastus2-backend" />
+                </when>
+            </choose>
+            <forward-request buffer-request-body="true" />
+        </retry>
+    </backend>
+    <outbound>
+        <base />
+        <set-header name="X-Backend-Pool" exists-action="override">
+            <value>openai-backend-pool</value>
+        </set-header>
+        <set-header name="X-Failover" exists-action="override">
+            <value>@(context.Variables.ContainsKey("didFailover") ? context.Variables["didFailover"].ToString() : "false")</value>
+        </set-header>
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>
